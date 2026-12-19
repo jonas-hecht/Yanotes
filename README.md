@@ -1,5 +1,7 @@
 # Yanotes
 
+![ui](./ui.png)
+
 *Yet another notes app*: a plain collection of markdown files on your server, edited from phone and PC, usable
 offline, and built so that sync conflicts do not happen.
 
@@ -41,6 +43,10 @@ your router, but Yanotes is not hardened to be exposed to the internet.
 Over plain `http://` in the LAN everything works while the server is reachable, and notes are still kept on the
 device, but the page itself cannot be opened without the server. Put a reverse proxy with a certificate in front,
 e.g. Caddy with `tls internal`, and trust its CA on your devices. Yanotes also works below a sub-path.
+
+With HTTPS, the app starts from the copy stored on the device without waiting for the network. After an update of
+Yanotes, the first start still shows the previous version and downloads the new one in the background; it is used
+from the next start on.
 
 ## Using it
 

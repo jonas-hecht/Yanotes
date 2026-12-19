@@ -182,6 +182,8 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     await server.register(fastifyStatic, {
       root: opts.staticDir,
       wildcard: true,
+      // the build writes .br/.gz versions of the files (vite.config.ts)
+      preCompressed: true,
       setHeaders: (res, path) => {
         if (/[/\\]assets[/\\]/.test(path)) res.header('Cache-Control', 'public, max-age=31536000, immutable');
         else res.header('Cache-Control', 'no-cache');

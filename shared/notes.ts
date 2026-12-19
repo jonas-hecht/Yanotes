@@ -30,7 +30,7 @@ export function plainLine(line: string): string {
     .trim();
 }
 
-/** The first non-empty line, without markdown syntax. */
+/** The first line with text, without markdown syntax: shown for notes without a title. */
 export function titleOf(content: string): string {
   for (const line of content.split('\n')) {
     if (NO_TEXT_RE.test(line)) continue;
@@ -43,18 +43,20 @@ export function titleOf(content: string): string {
 /** Lines without text: horizontal rules, code fences, table separators. */
 const NO_TEXT_RE = /^\s*(```|~~~|([-*_]\s*){3,}$|\|?[\s:|-]+\|[\s:|-]*$)/;
 
-/** Text after the title, as one line, for list previews. */
-export function excerptOf(content: string, max = 140): string {
-  const lines = content.split('\n');
-  let seenTitle = false;
+/**
+ * The text as one line, for list previews. `skipFirst` leaves out the first line (used when the note has
+ * no title and its first line is shown instead).
+ */
+export function excerptOf(content: string, skipFirst = false, max = 140): string {
   const parts: string[] = [];
+  let skip = skipFirst;
   let len = 0;
-  for (const line of lines) {
+  for (const line of content.split('\n')) {
     if (NO_TEXT_RE.test(line)) continue;
     const t = plainLine(line);
     if (!t) continue;
-    if (!seenTitle) {
-      seenTitle = true;
+    if (skip) {
+      skip = false;
       continue;
     }
     parts.push(t);
@@ -66,17 +68,12 @@ export function excerptOf(content: string, max = 140): string {
 }
 
 /**
- * Content of the separate note that keeps a client's changes it could not upload because the note was
- * changed or deleted elsewhere in the meantime. The first line (= title) gets a marker.
+ * Title of the separate note that keeps a client's changes it could not upload because the note was
+ * changed or deleted elsewhere in the meantime.
  */
-export function conflictCopyContent(content: string, device: string, when: Date): string {
+export function conflictCopyTitle(title: string, device: string, when: Date): string {
   const stamp = `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${pad(when.getHours())}:${pad(when.getMinutes())}`;
-  const marker = `(conflicted copy, ${device}, ${stamp})`;
-  const lines = content.split('\n');
-  const idx = lines.findIndex((l) => l.trim() !== '');
-  if (idx === -1) return marker;
-  lines[idx] = `${lines[idx].replace(/\s+$/, '')} ${marker}`;
-  return lines.join('\n');
+  return `${title.trim() || 'Untitled'} (conflicted copy, ${device}, ${stamp})`;
 }
 
 function pad(n: number): string {

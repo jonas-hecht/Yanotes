@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conflictCopyContent, excerptOf, fileBaseName, isValidId, newId, titleOf } from '../shared/notes.ts';
+import { conflictCopyTitle, excerptOf, fileBaseName, isValidId, newId, titleOf } from '../shared/notes.ts';
 
 describe('titleOf', () => {
   it('uses the first non-empty line without markdown', () => {
@@ -13,11 +13,12 @@ describe('titleOf', () => {
 });
 
 describe('excerptOf', () => {
-  it('joins the lines after the title', () => {
-    expect(excerptOf('# T\n- a\n- b\n\nc')).toBe('a · b · c');
-    expect(excerptOf('only title')).toBe('');
-    expect(excerptOf('# T\nSome _italic_, *more*.\n\n---\n```\ncode\n```')).toBe('Some italic, more. · code');
-    expect(excerptOf('# T\nsnake_case_name')).toBe('snake_case_name');
+  it('joins the lines, optionally after the first one', () => {
+    expect(excerptOf('# T\n- a\n- b\n\nc')).toBe('T · a · b · c');
+    expect(excerptOf('# T\n- a\n- b\n\nc', true)).toBe('a · b · c');
+    expect(excerptOf('only line', true)).toBe('');
+    expect(excerptOf('# T\nSome _italic_, *more*.\n\n---\n```\ncode\n```', true)).toBe('Some italic, more. · code');
+    expect(excerptOf('snake_case_name')).toBe('snake_case_name');
   });
 });
 
@@ -31,11 +32,10 @@ describe('fileBaseName', () => {
   });
 });
 
-describe('conflictCopyContent', () => {
-  it('marks the title line', () => {
-    const out = conflictCopyContent('\n# Plan\nbody', 'Phone', new Date(2026, 0, 2, 3, 4));
-    expect(out).toBe('\n# Plan (conflicted copy, Phone, 2026-01-02 03:04)\nbody');
-    expect(titleOf(out)).toBe('Plan (conflicted copy, Phone, 2026-01-02 03:04)');
+describe('conflictCopyTitle', () => {
+  it('marks the title', () => {
+    expect(conflictCopyTitle('Plan', 'Phone', new Date(2026, 0, 2, 3, 4))).toBe('Plan (conflicted copy, Phone, 2026-01-02 03:04)');
+    expect(conflictCopyTitle(' ', 'PC', new Date(2026, 0, 2, 3, 4))).toBe('Untitled (conflicted copy, PC, 2026-01-02 03:04)');
   });
 });
 

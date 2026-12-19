@@ -4,9 +4,10 @@ import { basename, dirname, join } from 'node:path';
 import { fileBaseName, titleOf } from '../shared/notes.ts';
 
 /**
- * The notes are plain markdown files in `<dataDir>/notes`, named after their title. Everything else
- * (stable ids, revisions, timestamps) lives in `<dataDir>/state.json`. Files can also be added, changed,
- * renamed or deleted directly on disk: `scan()` picks that up.
+ * The notes are plain markdown files in `<dataDir>/notes`: the file name is the note's title, the file
+ * content its text. Everything else (stable ids, revisions, timestamps, the exact title – file names
+ * cannot contain every character) lives in `<dataDir>/state.json`. Files can also be added, changed,
+ * renamed or deleted directly on disk: `scan()` picks that up (renaming a file renames the note).
  *
  * All file operations are synchronous: notes are small, and it rules out interleaving writes.
  */
@@ -16,6 +17,7 @@ export interface RepoNote {
   /** File name inside the notes directory. */
   file: string;
   rev: number;
+  /** As entered; may be empty (the file is then named after the first line of the text). */
   title: string;
   createdAt: number;
   updatedAt: number;
@@ -27,13 +29,14 @@ export interface RepoNote {
 }
 
 interface StateFile {
-  version: 1;
+  /** 1: titles were the first line of the text; 2: separate titles */
+  version: 1 | 2;
   secret: string;
   notes: RepoNote[];
 }
 
 export interface ScanResult {
-  /** Ids of notes that were added or whose content changed. */
+  /** Ids of notes that were added, renamed or whose content changed. */
   changed: string[];
   /** Ids of notes whose file disappeared. */
   removed: string[];
@@ -64,7 +67,9 @@ export class NoteRepo {
     if (fs.existsSync(this.statePath)) {
       const state = JSON.parse(fs.readFileSync(this.statePath, 'utf8')) as StateFile;
       this.secret = state.secret;
-      for (const n of state.notes) this.notes.set(n.id, n);
+      // notes from before titles were separate keep showing their first line (no title)
+      for (const n of state.notes) this.notes.set(n.id, state.version === 1 ? { ...n, title: '' } : n);
+      if (state.version === 1) this.persist();
     }
     if (!this.secret) {
       this.secret = randomBytes(32).toString('base64url');
@@ -86,10 +91,9 @@ export class NoteRepo {
     return fs.readFileSync(join(this.notesDir, n.file), 'utf8');
   }
 
-  create(id: string, content: string, by: string | null): RepoNote {
+  create(id: string, title: string, content: string, by: string | null): RepoNote {
     if (this.notes.has(id)) throw new Error(`Note ${id} exists`);
-    const title = titleOf(content);
-    const file = this.uniqueFileName(fileBaseName(title), null);
+    const file = this.uniqueFileName(baseNameFor(title, content), null);
     const now = this.now();
     const n: RepoNote = { id, file, rev: 1, title, createdAt: now, updatedAt: now, by, hash: '', size: 0, mtimeMs: 0 };
     this.writeContent(n, content);
@@ -98,10 +102,10 @@ export class NoteRepo {
     return n;
   }
 
-  update(id: string, content: string, by: string | null): RepoNote {
+  update(id: string, title: string, content: string, by: string | null): RepoNote {
     const n = this.mustGet(id);
     n.rev += 1;
-    n.title = titleOf(content);
+    n.title = title;
     n.updatedAt = this.now();
     n.by = by;
     this.writeContent(n, content);
@@ -126,7 +130,7 @@ export class NoteRepo {
   syncFileName(id: string): boolean {
     const n = this.notes.get(id);
     if (!n) return false;
-    const base = fileBaseName(n.title);
+    const base = n.title.trim() ? fileBaseName(n.title) : baseNameFor('', this.read(id));
     if (n.file === `${base}.md` || n.file.match(new RegExp(`^${escapeRe(base)} \\d+\\.md$`))) return false;
     const file = this.uniqueFileName(base, n.id);
     fs.renameSync(join(this.notesDir, n.file), join(this.notesDir, file));
@@ -160,7 +164,6 @@ export class NoteRepo {
       if (hash !== n.hash) {
         n.rev += 1;
         n.hash = hash;
-        n.title = titleOf(content);
         n.updatedAt = this.now();
         n.by = null;
         result.changed.push(n.id);
@@ -182,6 +185,15 @@ export class NoteRepo {
         n.mtimeMs = st.mtimeMs;
         n.size = st.size;
         newContent.delete(renamedTo);
+        const title = titleFromFile(renamedTo);
+        if (title !== fileBaseName(n.title)) {
+          // renamed by hand: that is the new title
+          n.title = title;
+          n.rev += 1;
+          n.updatedAt = this.now();
+          n.by = null;
+          result.changed.push(n.id);
+        }
       } else {
         this.notes.delete(n.id);
         result.removed.push(n.id);
@@ -197,7 +209,7 @@ export class NoteRepo {
         id: randomUUID(),
         file: name,
         rev: 1,
-        title: titleOf(content),
+        title: titleFromFile(name),
         createdAt: Math.round(st.birthtimeMs || st.mtimeMs) || now,
         updatedAt: Math.round(st.mtimeMs) || now,
         by: null,
@@ -244,9 +256,18 @@ export class NoteRepo {
   }
 
   private persist(): void {
-    const state: StateFile = { version: 1, secret: this.secret, notes: [...this.notes.values()] };
+    const state: StateFile = { version: 2, secret: this.secret, notes: [...this.notes.values()] };
     atomicWrite(this.statePath, JSON.stringify(state, null, 1));
   }
+}
+
+/** File name (without .md) for a note: its title, or the first line of the text if it has none. */
+function baseNameFor(title: string, content: string): string {
+  return fileBaseName(title.trim() || titleOf(content));
+}
+
+function titleFromFile(file: string): string {
+  return file.replace(/\.md$/i, '');
 }
 
 function atomicWrite(path: string, content: string): void {

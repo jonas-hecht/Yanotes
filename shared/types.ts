@@ -25,6 +25,7 @@ export interface LockInfo {
 export interface NoteMeta {
   id: string;
   rev: number;
+  /** As entered; may be empty. */
   title: string;
   createdAt: number;
   updatedAt: number;
@@ -48,8 +49,10 @@ export interface SessionInfo {
 export interface SaveRequest {
   clientId: string;
   device: string;
-  /** The revision the content is based on; 0 creates the note. */
+  /** The revision title and content are based on; 0 creates the note. */
   baseRev: number;
+  /** Missing (older clients): kept as it is, or for a new note taken from the first line. */
+  title?: string;
   content: string;
   /** Acquire (or keep) the lock while saving – the client keeps editing. */
   keepLock?: boolean;
@@ -78,6 +81,7 @@ export interface LockResponse {
 export interface UnlockRequest {
   clientId: string;
   /** Optionally save first (used by navigator.sendBeacon when a page is closed). */
+  title?: string;
   content?: string;
   baseRev?: number;
 }

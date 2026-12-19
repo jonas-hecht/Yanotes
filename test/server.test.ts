@@ -127,15 +127,32 @@ describe('notes API', () => {
 describe('markdown files', () => {
   it('names files after the title, unique, and renames them when editing ends', async () => {
     const id2 = 'aaaaaaaa-0000-4000-8000-000000000002';
-    await api('PUT', `/api/notes/${ID}`, { ...C1, baseRev: 0, content: '# Todo: A/B?' });
-    await api('PUT', `/api/notes/${id2}`, { ...C1, baseRev: 0, content: '# Todo: A/B?' });
+    await api('PUT', `/api/notes/${ID}`, { ...C1, baseRev: 0, title: 'Todo: A/B?', content: 'text' });
+    await api('PUT', `/api/notes/${id2}`, { ...C1, baseRev: 0, title: 'Todo: A/B?', content: 'text' });
     expect(readdirSync(join(env.dir, 'notes')).sort()).toEqual(['Todo A B 2.md', 'Todo A B.md']);
+    expect(env.repo.get(ID)?.title).toBe('Todo: A/B?'); // exactly as entered
 
     await api('POST', `/api/notes/${ID}/lock`, C1);
-    await api('PUT', `/api/notes/${ID}`, { ...C1, baseRev: 1, content: '# Groceries' });
-    expect(env.repo.get(ID)?.file).toBe('Todo A B.md'); // not renamed while editing
+    await api('PUT', `/api/notes/${ID}`, { ...C1, baseRev: 1, title: 'Groceries', content: 'text' });
+    expect(env.repo.get(ID)).toMatchObject({ rev: 2, title: 'Groceries', file: 'Todo A B.md' }); // not renamed while editing
+    expect(env.repo.read(ID)).toBe('text');
     await api('POST', `/api/notes/${ID}/unlock`, C1);
     expect(env.repo.get(ID)?.file).toBe('Groceries.md');
+  });
+
+  it('names a note without title after its first line', async () => {
+    const res = await api('PUT', `/api/notes/${ID}`, { ...C1, baseRev: 0, title: '', content: '# Plan\nbody' });
+    expect(res.body.note.title).toBe('');
+    expect(env.repo.get(ID)?.file).toBe('Plan.md');
+    await api('PUT', `/api/notes/${ID}`, { ...C1, baseRev: 1, title: '', content: '# Other plan\nbody' });
+    expect(env.repo.get(ID)?.file).toBe('Other plan.md');
+  });
+
+  it('a file renamed on disk renames the note', async () => {
+    await api('PUT', `/api/notes/${ID}`, { ...C1, baseRev: 0, title: 'Before', content: 'body' });
+    renameSync(join(env.dir, 'notes', 'Before.md'), join(env.dir, 'notes', 'After.md'));
+    env.service.tick(true);
+    expect(env.repo.get(ID)).toMatchObject({ rev: 2, title: 'After', file: 'After.md' });
   });
 
   it('picks up files added, changed, renamed and deleted directly on disk', async () => {
@@ -173,5 +190,23 @@ describe('markdown files', () => {
     expect(scan).toEqual({ changed: [], removed: [] });
     expect(reopened.get(ID)).toMatchObject({ rev: 1, file: 'Persistent.md' });
     expect(reopened.secret).toBe(env.repo.secret);
+  });
+});
+
+describe('state.json from before separate titles', () => {
+  it('gives the existing notes no title, so they keep showing their first line', async () => {
+    const { mkdtempSync, writeFileSync: write, readFileSync, mkdirSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { NoteRepo } = await import('../server/repo.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'yanotes-migrate-'));
+    mkdirSync(join(dir, 'notes'));
+    write(join(dir, 'notes', 'Plan.md'), '# Plan\nbody');
+    const note = { id: ID, file: 'Plan.md', rev: 3, title: 'Plan', createdAt: 1, updatedAt: 2, by: null, hash: '', size: 0, mtimeMs: 0 };
+    write(join(dir, 'state.json'), JSON.stringify({ version: 1, secret: 's', notes: [note] }));
+    const repo = new NoteRepo(dir);
+    repo.open();
+    expect(repo.get(ID)).toMatchObject({ title: '', file: 'Plan.md' });
+    expect(repo.syncFileName(ID)).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')).version).toBe(2);
   });
 });

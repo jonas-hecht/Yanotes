@@ -21,6 +21,25 @@ export const shared = css`
   .small {
     font-size: 13px;
   }
+  dialog {
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    background: var(--surface);
+    color: var(--text);
+    padding: 20px;
+    width: min(400px, calc(100vw - 32px));
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.4);
+  }
+  dialog h3 {
+    margin: 0 0 16px;
+  }
+  dialog .fields {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
   .row {
     display: flex;
     align-items: center;
@@ -165,6 +184,7 @@ const ICONS = {
   undo: 'M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11',
   redo: 'm15 14 5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13',
   edit: 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z',
+  rename: 'M4 7V5h11v2M9.5 5v14M7 19h5M17 9v12M15 9h4M15 21h4',
   check: 'M20 6 9 17l-5-5',
   trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6',
   back: 'm15 18-6-6 6-6',

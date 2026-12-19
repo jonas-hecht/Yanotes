@@ -75,6 +75,9 @@ export class YnNoteEditor extends LitElement {
       .sheet.readonly {
         cursor: default;
       }
+      dialog input {
+        width: 100%;
+      }
       @media (max-width: 420px) {
         .label {
           display: none;
@@ -163,18 +166,10 @@ export class YnNoteEditor extends LitElement {
         extensions: [
           this.editableConf.of(this.editableExt(v.editable)),
           editorExtensions({
-            onToggleEdit: () => void (engine.state(id) === 'editing' ? this.done() : this.edit()),
-            onReadOnlyToggle: (apply) => void this.edit().then((ok) => ok && apply()),
+            // a checkbox in a note that cannot be edited right now
+            onReadOnlyToggle: (apply) => void this.takeOver().then((ok) => ok && apply()),
           }),
           EditorView.updateListener.of((u) => this.onUpdate(u)),
-          EditorView.domEventHandlers({
-            dblclick: (e, view) => {
-              if (!view.state.readOnly || engine.state(id) !== 'readonly' || !engine.online) return false;
-              const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-              void this.edit(pos ?? undefined);
-              return false;
-            },
-          }),
         ],
       }),
     );
@@ -231,49 +226,74 @@ export class YnNoteEditor extends LitElement {
 
   // ---------------------------------------------------------------- actions
 
-  private async edit(pos?: number): Promise<boolean> {
+  /**
+   * Makes a note editable that is not right now: takes the lock over from the device editing it (after
+   * asking), or explains why it is read-only. Synced notes nobody edits need no action: typing takes the
+   * lock.
+   */
+  private async takeOver(): Promise<boolean> {
     const id = this.noteId;
     if (!id || this.busy) return false;
     const v = engine.view(id);
     if (!v) return false;
-    let force = false;
-    if (v.state === 'locked') {
-      const device = v.lock?.device ?? 'another device';
-      force = confirm(
-        `“${v.title || 'Untitled'}” is being edited on ${device}.\n\nTake over? ${device} stops editing; changes it could not upload yet are kept there as a separate note.`,
-      );
-      if (!force) return false;
+    if (v.editable) return true;
+    if (!engine.online) {
+      toast({ message: 'Editing a synced note needs a connection to the server. New notes can be written offline.', kind: 'warn' });
+      return false;
     }
+    if (v.state !== 'locked') return false;
+    const device = v.lock?.device ?? 'another device';
+    const ok = confirm(
+      `“${v.label || 'Untitled'}” is being edited on ${device}.\n\nTake over? ${device} stops editing; changes it could not upload yet are kept there as a separate note.`,
+    );
+    if (!ok) return false;
     this.busy = true;
-    const res = await engine.startEditing(id, force);
+    const res = await engine.startEditing(id, true);
     this.busy = false;
     if (res === 'ok') {
       this.sync();
       this.view?.focus();
-      if (pos !== undefined) this.view?.dispatch({ selection: { anchor: pos } });
       return true;
     }
-    if (res === 'locked') {
-      const lock = engine.view(id)?.lock;
-      toast({ message: `Being edited on ${lock?.device ?? 'another device'} right now.`, kind: 'warn' });
-    } else if (res === 'offline') {
-      toast({ message: 'Editing a synced note needs a connection to the server. New notes can be written offline.', kind: 'warn' });
-    }
+    if (res === 'offline') toast({ message: 'No connection to the server.', kind: 'warn' });
     return false;
   }
 
-  private async done(): Promise<void> {
+  private renameDialog(): HTMLDialogElement {
+    return this.renderRoot.querySelector('#rename') as HTMLDialogElement;
+  }
+
+  private openRename(): void {
+    const v = this.noteId ? engine.view(this.noteId) : undefined;
+    if (!v) return;
+    const input = this.renderRoot.querySelector('#rename input') as HTMLInputElement;
+    input.value = v.title;
+    input.placeholder = v.title ? '' : v.label || 'Untitled';
+    this.renameDialog().showModal();
+    input.select();
+  }
+
+  private saveRename(e: Event): void {
+    e.preventDefault();
     const id = this.noteId;
-    if (!id) return;
-    this.view?.contentDOM.blur();
-    await engine.stopEditing(id);
+    const title = (this.renderRoot.querySelector('#rename input') as HTMLInputElement).value.trim();
+    this.renameDialog().close();
+    if (!id || engine.view(id)?.title === title) return;
+    if (engine.rename(id, title)) return;
+    const v = engine.view(id);
+    toast({
+      message: !engine.online
+        ? 'Renaming a synced note needs a connection to the server.'
+        : `Cannot rename: being edited on ${v?.lock?.device ?? 'another device'}.`,
+      kind: 'warn',
+    });
   }
 
   private async deleteNote(): Promise<void> {
     const id = this.noteId;
     const v = id ? engine.view(id) : undefined;
     if (!id || !v) return;
-    if (v.content.trim() && !confirm(`Delete “${v.title || 'Untitled'}”?`)) return;
+    if ((v.content.trim() || v.title.trim()) && !confirm(`Delete “${v.label || 'Untitled'}”?`)) return;
     this.busy = true;
     const res = await engine.remove(id);
     this.busy = false;
@@ -294,7 +314,7 @@ export class YnNoteEditor extends LitElement {
     const online = engine.online;
     switch (v.state) {
       case 'local':
-        if (!v.content.trim()) return html`<span class="chip">New note</span>`;
+        if (!v.content.trim() && !v.title.trim()) return html`<span class="chip">New note</span>`;
         return online
           ? html`<span class="chip accent">${icon('upload')}Uploading…</span>`
           : html`<span class="chip warn" title="Uploaded when the server is reachable">${icon('cloudOff')}Only on this device</span>`;
@@ -310,7 +330,7 @@ export class YnNoteEditor extends LitElement {
       case 'locked':
         if (!online) return html`<span class="chip">${icon('cloudOff')}Offline · read only</span>`;
         return html`<span class="chip warn" title="Read-only while another device edits">${icon('lock')}Editing on ${v.lock?.device}</span>`;
-      case 'readonly':
+      case 'synced':
         if (engine.isEditing(v.id)) return html`<span class="chip warn">${icon('cloudOff')}Offline · read-only until reconnected</span>`;
         if (v.dirty) return html`<span class="chip warn" title="Uploaded as soon as possible">${icon('upload')}Changes not uploaded yet</span>`;
         if (!online) return html`<span class="chip">${icon('cloudOff')}Offline · read only</span>`;
@@ -318,19 +338,10 @@ export class YnNoteEditor extends LitElement {
     }
   }
 
-  private editButton(v: NoteView) {
-    if (v.state === 'editing' || (v.state === 'local' && engine.online && v.content.trim())) {
-      return html`<button class="primary labelled" @click=${this.done} title="Done (Ctrl+E)">${icon('check')}<span class="label">Done</span></button>`;
-    }
-    if (v.state === 'local') return nothing;
-    const locked = v.state === 'locked';
-    return html`<button
-      class="labelled"
-      ?disabled=${!engine.online || this.busy}
-      @click=${() => void this.edit()}
-      title=${engine.online ? (locked ? 'Take over editing' : 'Edit (Ctrl+E or double-click)') : 'Editing needs a connection to the server'}
-    >
-      ${icon(locked ? 'lock' : 'edit')}<span class="label">${locked ? 'Take over' : 'Edit'}</span>
+  private takeOverButton(v: NoteView) {
+    if (v.state !== 'locked' || !engine.online) return nothing;
+    return html`<button class="labelled" ?disabled=${this.busy} @click=${() => void this.takeOver()} title="Take over editing from ${v.lock?.device}">
+      ${icon('lock')}<span class="label">Take over</span>
     </button>`;
   }
 
@@ -356,7 +367,8 @@ export class YnNoteEditor extends LitElement {
             </button>
                 <span class="sep"></span>`
               : nothing}
-            ${this.editButton(v)}
+            ${this.takeOverButton(v)}
+            <button class="icon ghost" title="Rename" aria-label="Rename" ?disabled=${!editable} @click=${this.openRename}>${icon('rename')}</button>
             <button
               class="icon ghost danger"
               title="Delete"
@@ -369,6 +381,20 @@ export class YnNoteEditor extends LitElement {
           </div>`
         : nothing}
       <div class="sheet ${editable ? '' : 'readonly'}"><div class="cm-host"></div></div>
+      <dialog id="rename">
+        <h3>Rename</h3>
+        <form class="fields" @submit=${this.saveRename}>
+          <label class="field">
+            <input type="text" aria-label="Title" maxlength="200" enterkeyhint="done" autocapitalize="sentences" />
+            <span class="hint muted small">Also the file name. Leave empty to use the first line of the note.</span>
+          </label>
+          <div class="row">
+            <span class="grow"></span>
+            <button type="button" @click=${() => this.renameDialog().close()}>Cancel</button>
+            <button type="submit" class="primary">Save</button>
+          </div>
+        </form>
+      </dialog>
     `;
   }
 }

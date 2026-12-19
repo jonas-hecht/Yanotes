@@ -29,6 +29,7 @@ const clientFields = {
 const saveBody = z.object({
   ...clientFields,
   baseRev: z.number().int().min(0),
+  title: z.string().max(500).optional(),
   content: z.string(),
   keepLock: z.boolean().optional(),
 });
@@ -36,6 +37,7 @@ const lockBody = z.object({ ...clientFields, force: z.boolean().optional(), know
 const unlockBody = z.object({
   clientId: clientFields.clientId,
   device: clientFields.device,
+  title: z.string().max(500).optional(),
   content: z.string().optional(),
   baseRev: z.number().int().min(0).optional(),
 });
@@ -141,7 +143,7 @@ export async function createServer(opts: ServerOptions): Promise<FastifyInstance
     const body = unlockBody.parse(typeof req.body === 'string' ? JSON.parse(req.body) : req.body);
     if (body.content !== undefined && body.baseRev !== undefined && service.repo.get(id)) {
       try {
-        service.save(id, { clientId: body.clientId, device: body.device, baseRev: body.baseRev, content: body.content });
+        service.save(id, { clientId: body.clientId, device: body.device, baseRev: body.baseRev, title: body.title, content: body.content });
       } catch (err) {
         log.warn(`Final save of ${id} on unlock rejected: ${errMsg(err)}`);
       }

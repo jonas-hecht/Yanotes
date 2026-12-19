@@ -205,6 +205,8 @@ export interface LivePreviewOptions {
 }
 
 export function livePreview(opts: LivePreviewOptions = {}) {
+  /** The link pressed in mousedown, opened by the following click. */
+  let pressedLink: string | null = null;
   const plugin = ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
@@ -236,18 +238,28 @@ export function livePreview(opts: LivePreviewOptions = {}) {
             opts.onReadOnlyToggle?.(() => toggleTask(view, pos));
             return true;
           }
-          return false;
-        },
-        click(e, view) {
-          const link = (e.target as HTMLElement).closest('.cm-link') as HTMLElement | null;
-          const href = link?.dataset.href;
-          // in a read-only note a click opens the link; while editing, Ctrl/Cmd + click does
-          if (href && (view.state.readOnly || e.ctrlKey || e.metaKey)) {
-            e.preventDefault();
-            window.open(href, '_blank', 'noopener,noreferrer');
-            return true;
+          // A click opens a link shown as a link. On the line with the cursor (markdown shown for editing) it
+          // places the cursor, and Ctrl/Cmd + click opens the link.
+          pressedLink = null;
+          const link = target.closest('.cm-link') as HTMLElement | null;
+          if (link?.dataset.href && e.button === 0 && !e.shiftKey) {
+            const line = view.state.doc.lineAt(view.posAtDOM(link)).number;
+            if (e.ctrlKey || e.metaKey || !revealedLines(view.state, isActive(view)).has(line)) {
+              e.preventDefault(); // keeps the cursor (and the phone keyboard) where it is
+              pressedLink = link.dataset.href;
+              return true;
+            }
           }
           return false;
+        },
+        click(e) {
+          const href = pressedLink;
+          pressedLink = null;
+          const link = (e.target as HTMLElement).closest('.cm-link') as HTMLElement | null;
+          if (!href || link?.dataset.href !== href) return false;
+          e.preventDefault();
+          window.open(href, '_blank', 'noopener,noreferrer');
+          return true;
         },
       },
     },

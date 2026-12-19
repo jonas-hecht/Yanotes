@@ -84,12 +84,7 @@ const theme = EditorView.theme({
   '.cm-task-done': { color: 'var(--text-2)', textDecoration: 'line-through' },
 });
 
-export interface SetupOptions extends LivePreviewOptions {
-  /** Ctrl/Cmd+E: start/stop editing. */
-  onToggleEdit?: () => void;
-}
-
-export function editorExtensions(opts: SetupOptions): Extension[] {
+export function editorExtensions(opts: LivePreviewOptions): Extension[] {
   return [
     history(),
     drawSelection(),
@@ -98,9 +93,8 @@ export function editorExtensions(opts: SetupOptions): Extension[] {
     markdown({ base: markdownLanguage, addKeymap: true }),
     syntaxHighlighting(highlight),
     livePreview(opts),
-    placeholder('Start writing… The first line is the title.'),
+    placeholder('Start writing…'),
     keymap.of([
-      { key: 'Mod-e', run: () => (opts.onToggleEdit?.(), true), preventDefault: true },
       ...defaultKeymap,
       ...historyKeymap,
       indentWithTab,

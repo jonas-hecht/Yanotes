@@ -1,4 +1,4 @@
-import { conflictCopyContent, excerptOf, newId, titleOf } from '../../shared/notes.ts';
+import { conflictCopyTitle, excerptOf, newId, titleOf } from '../../shared/notes.ts';
 import {
   LOCK_RENEW_MS,
   LOCK_TTL_MS,
@@ -16,10 +16,12 @@ import {
  *
  * Rules that keep conflicts from happening:
  * - A note that was never uploaded (rev 0) only exists here: it can always be edited, also offline.
- * - A note that exists on the server can only be edited while this tab holds its lock. The lock is a
- *   lease that is renewed while editing; without renewal (offline, tab frozen) the server drops it after
- *   LOCK_TTL_MS. Editing stops a few seconds before that on this side, so the server never gives the lock
- *   to someone else while this tab still considers itself the editor.
+ * - A note that exists on the server can only be changed while this tab holds its lock. The lock is taken
+ *   implicitly with the first change (the note is only offered for editing while the server is reachable
+ *   and nobody else holds the lock). It is a lease that is renewed while editing; without renewal (offline,
+ *   tab frozen) the server drops it after LOCK_TTL_MS. Editing stops a few seconds before that on this
+ *   side, so the server never gives the lock to someone else while this tab still considers itself the
+ *   editor. After a minute without input the lock is handed back, so other devices can edit.
  * - Every upload names the revision it is based on; the server rejects it if the note changed meanwhile
  *   or someone else holds the lock.
  *
@@ -49,10 +51,12 @@ export interface Transport {
 
 export interface LocalNote {
   id: string;
+  /** As entered; may be empty. */
+  title: string;
   content: string;
-  /** Server revision `content` is based on; 0 = never uploaded. */
+  /** Server revision title and content are based on; 0 = never uploaded. */
   rev: number;
-  /** `content` has changes the server does not have yet. */
+  /** Title or content have changes the server does not have yet. */
   dirty: boolean;
   createdAt: number;
   updatedAt: number;
@@ -72,12 +76,15 @@ export type NoteState =
   | 'editing'
   /** another device is editing */
   | 'locked'
-  /** on the server, nobody editing */
-  | 'readonly';
+  /** on the server, nobody editing – editable while online (the first change takes the lock) */
+  | 'synced';
 
 export interface NoteView {
   id: string;
+  /** As entered; may be empty. */
   title: string;
+  /** What to show for the note: its title, or the first line of the text if it has none. */
+  label: string;
   excerpt: string;
   content: string;
   rev: number;
@@ -107,7 +114,7 @@ export interface SyncOptions {
   clientId?: string;
   /** Monotonic clock for lock leases. */
   clock?: () => number;
-  /** Editing ends after this long without input, so a forgotten tab does not block other devices. */
+  /** The lock is handed back after this long without input, so other devices can edit the note. */
   idleReleaseMs?: number;
   pushDebounceMs?: number;
 }
@@ -136,18 +143,20 @@ export class SyncEngine {
 
   private notes = new Map<string, LocalNote>();
   private meta = new Map<string, NoteMeta>();
-  private derived = new Map<string, { content: string; title: string; excerpt: string }>();
+  private derived = new Map<string, { content: string; title: string; label: string; excerpt: string }>();
   private lockTtlMs = LOCK_TTL_MS;
   /** The note whose lock this tab holds, and until when (monotonic clock) it may rely on it. */
   private lease: { id: string; until: number } | null = null;
   /** The note the user is editing (kept while offline; the lock is re-acquired on reconnect). */
   private editing: string | null = null;
+  /** Note whose lock is being requested because of a change. */
+  private claiming: string | null = null;
   private lastInput = 0;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private leaseTimer: ReturnType<typeof setTimeout> | null = null;
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private inflight = new Map<string, { content: string; promise: Promise<void> }>();
+  private inflight = new Map<string, { title: string; content: string; promise: Promise<void> }>();
   private pushAgain = new Set<string>();
   private listeners = new Set<() => void>();
   private noticeListeners = new Set<(n: Notice) => void>();
@@ -158,12 +167,16 @@ export class SyncEngine {
     this.device = opts.device;
     this.clientId = opts.clientId ?? newId();
     this.clock = opts.clock ?? (() => performance.now());
-    this.idleReleaseMs = opts.idleReleaseMs ?? 5 * 60_000;
+    this.idleReleaseMs = opts.idleReleaseMs ?? 60_000;
     this.pushDebounceMs = opts.pushDebounceMs ?? 600;
   }
 
   async init(): Promise<void> {
-    for (const n of await this.storage.loadAll()) if (!this.notes.has(n.id)) this.notes.set(n.id, n);
+    for (const n of await this.storage.loadAll()) {
+      // stored before titles were separate from the text: keeps showing its first line
+      n.title ??= '';
+      if (!this.notes.has(n.id)) this.notes.set(n.id, n);
+    }
     this.emit();
   }
 
@@ -206,9 +219,17 @@ export class SyncEngine {
     return this.editing === id;
   }
 
+  /** Changes are accepted: a note only on this device, one whose lock this tab holds, or one it can take. */
   canEdit(id: string): boolean {
     const n = this.notes.get(id);
-    return !!n && (n.rev === 0 || this.hasLease(id));
+    return !!n && (n.rev === 0 || this.hasLease(id) || this.canClaim(id));
+  }
+
+  /** A synced note nobody (else) is editing, while the server is reachable: the first change takes the lock. */
+  private canClaim(id: string): boolean {
+    if (!this.online || this.authRequired) return false;
+    const lock = this.meta.get(id)?.lock;
+    return !lock || lock.clientId === this.clientId;
   }
 
   state(id: string): NoteState {
@@ -217,20 +238,27 @@ export class SyncEngine {
     if (this.hasLease(id)) return 'editing';
     const lock = this.meta.get(id)?.lock;
     if (lock && lock.clientId !== this.clientId) return 'locked';
-    return 'readonly';
+    return 'synced';
   }
 
   view(id: string): NoteView | undefined {
     const n = this.notes.get(id);
     if (!n) return undefined;
     let d = this.derived.get(id);
-    if (!d || d.content !== n.content) {
-      d = { content: n.content, title: titleOf(n.content), excerpt: excerptOf(n.content) };
+    if (!d || d.content !== n.content || d.title !== n.title) {
+      const titled = n.title.trim() !== '';
+      d = {
+        content: n.content,
+        title: n.title,
+        label: titled ? n.title.trim() : titleOf(n.content),
+        excerpt: excerptOf(n.content, !titled),
+      };
       this.derived.set(id, d);
     }
     return {
       id,
-      title: d.title,
+      title: n.title,
+      label: d.label,
       excerpt: d.excerpt,
       content: n.content,
       rev: n.rev,
@@ -247,12 +275,12 @@ export class SyncEngine {
   list(): NoteView[] {
     return [...this.notes.keys()]
       .map((id) => this.view(id)!)
-      .sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title));
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.label.localeCompare(b.label));
   }
 
   pendingCount(): number {
     let c = 0;
-    for (const n of this.notes.values()) if (n.dirty && (n.rev > 0 || n.content.trim())) c++;
+    for (const n of this.notes.values()) if (n.dirty && (n.rev > 0 || hasText(n))) c++;
     return c;
   }
 
@@ -268,6 +296,7 @@ export class SyncEngine {
     for (const n of [...this.notes.values()]) {
       if (n.rev > 0 && !this.meta.has(n.id)) this.remoteDeleted(n.id);
     }
+    for (const m of hello.notes) this.adoptTitle(m);
     const outdated = hello.notes.filter((m) => (this.notes.get(m.id)?.rev ?? -1) < m.rev).map((m) => m.id);
     try {
       for (let i = 0; i < outdated.length; i += 50) {
@@ -327,29 +356,55 @@ export class SyncEngine {
 
   // ---------------------------------------------------------------- user actions
 
-  create(content = ''): string {
+  create(content = '', title = ''): string {
     const now = Date.now();
-    const n: LocalNote = { id: newId(), content, rev: 0, dirty: true, createdAt: now, updatedAt: now };
+    const n: LocalNote = { id: newId(), title, content, rev: 0, dirty: true, createdAt: now, updatedAt: now };
     this.notes.set(n.id, n);
     this.persistNow(n);
-    if (content.trim()) this.schedulePush(n.id);
+    if (hasText(n)) this.schedulePush(n.id);
     this.emit();
     return n.id;
   }
 
-  /** A change in the editor. Ignored (returns false) when the note may not be edited. */
+  /** A change of the text. Ignored (returns false) when the note may not be edited. */
   edit(id: string, content: string): boolean {
+    return this.change(id, { content });
+  }
+
+  /** A change of the title. Ignored (returns false) when the note may not be edited. */
+  rename(id: string, title: string): boolean {
+    return this.change(id, { title });
+  }
+
+  private change(id: string, patch: { title?: string; content?: string }): boolean {
     const n = this.notes.get(id);
     if (!n || !this.canEdit(id)) return false;
     this.lastInput = this.clock();
-    if (n.content === content) return true;
+    const title = patch.title ?? n.title;
+    const content = patch.content ?? n.content;
+    if (n.title === title && n.content === content) return true;
+    n.title = title;
     n.content = content;
     n.dirty = true;
     n.updatedAt = Date.now();
     this.persistSoon(n);
+    if (n.rev > 0 && !this.hasLease(id)) this.claim(id);
     this.schedulePush(id);
     this.emit();
     return true;
+  }
+
+  /** Takes the lock of a synced note because of a change (already applied locally). */
+  private claim(id: string): void {
+    if (this.editing !== id) {
+      if (this.editing) void this.stopEditing(this.editing);
+      this.editing = id;
+    }
+    if (this.claiming === id) return;
+    this.claiming = id;
+    void this.acquire(id, false, true).finally(() => {
+      if (this.claiming === id) this.claiming = null;
+    });
   }
 
   /** Activity in the editor without a change (cursor movement), keeps the lock from idling out. */
@@ -370,7 +425,7 @@ export class SyncEngine {
     this.emit();
   }
 
-  /** Acquires the lock to edit a synced note. */
+  /** Acquires the lock of a synced note explicitly (with `force`: takes it over from another device). */
   async startEditing(id: string, force = false): Promise<EditResult> {
     const n = this.notes.get(id);
     if (!n) return 'missing';
@@ -460,7 +515,7 @@ export class SyncEngine {
     this.transport.beacon(`notes/${l.id}/unlock`, {
       clientId: this.clientId,
       device: this.device(),
-      ...(n?.dirty ? { content: n.content, baseRev: n.rev } : {}),
+      ...(n?.dirty ? { title: n.title, content: n.content, baseRev: n.rev } : {}),
     });
   }
 
@@ -572,7 +627,7 @@ export class SyncEngine {
       return;
     }
     if (this.clock() - this.lastInput > this.idleReleaseMs) {
-      this.notice({ kind: 'info', message: `Stopped editing “${this.titleOf(id)}” after a while without changes.` });
+      // hand the lock back; the next change takes it again
       void this.stopEditing(id);
       return;
     }
@@ -600,17 +655,17 @@ export class SyncEngine {
     }
     const n = this.notes.get(id);
     if (!n || !n.dirty || !this.online) return Promise.resolve();
-    if (n.rev === 0 && !n.content.trim()) return Promise.resolve();
-    const content = n.content;
-    const promise = this.upload(n, content).finally(() => {
+    if (n.rev === 0 && !hasText(n)) return Promise.resolve();
+    const { title, content } = n;
+    const promise = this.upload(n, title, content).finally(() => {
       this.inflight.delete(id);
       if (this.pushAgain.delete(id)) void this.push(id);
     });
-    this.inflight.set(id, { content, promise });
+    this.inflight.set(id, { title, content, promise });
     return promise;
   }
 
-  private async upload(n: LocalNote, content: string): Promise<void> {
+  private async upload(n: LocalNote, title: string, content: string): Promise<void> {
     const id = n.id;
     const t0 = this.clock();
     const keepLock = this.editing === id;
@@ -620,6 +675,7 @@ export class SyncEngine {
         clientId: this.clientId,
         device: this.device(),
         baseRev: n.rev,
+        title,
         content,
         keepLock,
       });
@@ -650,7 +706,7 @@ export class SyncEngine {
     const cur = this.notes.get(id);
     if (cur && res.note.rev >= cur.rev) {
       cur.rev = res.note.rev;
-      cur.dirty = cur.content !== content;
+      cur.dirty = cur.content !== content || cur.title !== title;
       this.persistNow(cur);
       if (cur.dirty) this.schedulePush(id);
     }
@@ -686,25 +742,37 @@ export class SyncEngine {
 
   // ---------------------------------------------------------------- remote changes
 
-  /** A note's content from the server. */
+  /** A note's title and content from the server. */
   private remoteNote(m: NoteMeta, content: string, force = false): void {
     const n = this.notes.get(m.id);
     if (!n) {
-      const fresh: LocalNote = { id: m.id, content, rev: m.rev, dirty: false, createdAt: m.createdAt, updatedAt: m.updatedAt };
+      const fresh: LocalNote = {
+        id: m.id,
+        title: m.title,
+        content,
+        rev: m.rev,
+        dirty: false,
+        createdAt: m.createdAt,
+        updatedAt: m.updatedAt,
+      };
       this.notes.set(m.id, fresh);
       this.persistNow(fresh);
       return;
     }
-    if (m.rev <= n.rev && !force) return;
+    if (m.rev <= n.rev && !force) {
+      this.adoptTitle(m);
+      return;
+    }
     const pushed = this.inflight.get(m.id);
-    if (m.by === this.clientId && pushed && pushed.content === content) {
+    if (m.by === this.clientId && pushed && pushed.content === content && pushed.title === m.title) {
       // the echo of this tab's own upload, which may arrive before the upload's response
       n.rev = m.rev;
-      n.dirty = n.content !== content;
+      n.dirty = n.content !== content || n.title !== m.title;
       this.persistNow(n);
       return;
     }
-    if (n.dirty && n.content !== content && (n.rev > 0 || n.content.trim())) this.keepConflictedCopy(n);
+    if (n.dirty && (n.content !== content || n.title !== m.title) && (n.rev > 0 || hasText(n))) this.keepConflictedCopy(n);
+    n.title = m.title;
     n.content = content;
     n.rev = m.rev;
     n.dirty = false;
@@ -712,17 +780,25 @@ export class SyncEngine {
     this.persistNow(n);
   }
 
+  /** Same revision, unchanged here: the server's title (notes stored before titles were separate). */
+  private adoptTitle(m: NoteMeta): void {
+    const n = this.notes.get(m.id);
+    if (!n || n.rev !== m.rev || n.dirty || n.title === m.title) return;
+    n.title = m.title;
+    this.persistNow(n);
+  }
+
   private remoteDeleted(id: string): void {
     const n = this.notes.get(id);
     if (!n) return;
-    if (n.dirty && n.content.trim()) this.keepConflictedCopy(n);
+    if (n.dirty && hasText(n)) this.keepConflictedCopy(n);
     else if (this.openId === id) this.notice({ kind: 'info', message: `“${this.titleOf(id)}” was deleted on another device.` });
     this.forget(id);
   }
 
   private keepConflictedCopy(n: LocalNote): void {
     const title = this.titleOf(n.id);
-    const id = this.create(conflictCopyContent(n.content, this.device(), new Date()));
+    const id = this.create(n.content, conflictCopyTitle(this.view(n.id)?.label ?? n.title, this.device(), new Date()));
     this.notice({
       kind: 'warn',
       message: `“${title}” was changed or deleted on another device before your changes reached the server. Your version was kept as a separate note.`,
@@ -757,7 +833,7 @@ export class SyncEngine {
   }
 
   private titleOf(id: string): string {
-    return this.view(id)?.title || 'Untitled';
+    return this.view(id)?.label || 'Untitled';
   }
 
   private persistSoon(n: LocalNote): void {
@@ -786,9 +862,13 @@ export class SyncEngine {
   private async leave(id: string): Promise<void> {
     if (this.editing === id) await this.stopEditing(id);
     const n = this.notes.get(id);
-    if (n && n.rev === 0 && !n.content.trim() && this.openId !== id) {
+    if (n && n.rev === 0 && !hasText(n) && this.openId !== id) {
       this.forget(id);
       this.emit();
     }
   }
+}
+
+function hasText(n: LocalNote): boolean {
+  return n.title.trim() !== '' || n.content.trim() !== '';
 }

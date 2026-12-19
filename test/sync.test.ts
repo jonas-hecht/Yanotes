@@ -75,27 +75,32 @@ describe('offline-first notes', () => {
 });
 
 describe('locks', () => {
-  it('only the lock holder can edit; others see the changes live', async () => {
+  it('typing takes the lock; others see the changes live and cannot edit meanwhile', async () => {
     const id = await sharedNote();
-    expect(a.engine.canEdit(id)).toBe(false);
-    expect(b.engine.canEdit(id)).toBe(false);
+    expect(a.engine.state(id)).toBe('synced');
+    expect(a.engine.canEdit(id)).toBe(true);
+    expect(b.engine.canEdit(id)).toBe(true);
 
-    expect(await a.engine.startEditing(id)).toBe('ok');
+    expect(a.engine.edit(id, '# Shopping\n- milk\n- eggs')).toBe(true);
     await settle();
+    expect(a.engine.state(id)).toBe('editing');
+    expect(env.locks.get(id)?.device).toBe('PC');
     expect(b.engine.state(id)).toBe('locked');
     expect(b.engine.view(id)?.lock?.device).toBe('PC');
-    expect(await b.engine.startEditing(id)).toBe('locked');
+    expect(b.engine.canEdit(id)).toBe(false);
     expect(b.engine.edit(id, 'nope')).toBe(false);
-
-    a.engine.edit(id, '# Shopping\n- milk\n- eggs');
-    await settle();
+    expect(await b.engine.startEditing(id)).toBe('locked');
     expect(b.content(id)).toBe('# Shopping\n- milk\n- eggs');
+
+    expect(a.engine.rename(id, 'Groceries')).toBe(true);
+    await settle();
+    expect(b.engine.view(id)?.title).toBe('Groceries');
+    expect(env.repo.get(id)?.title).toBe('Groceries');
 
     await a.engine.stopEditing(id);
     await settle();
-    expect(b.engine.state(id)).toBe('readonly');
-    expect(await b.engine.startEditing(id)).toBe('ok');
-    b.engine.edit(id, '# Shopping\n- milk\n- eggs\n- bread');
+    expect(b.engine.state(id)).toBe('synced');
+    expect(b.engine.edit(id, '# Shopping\n- milk\n- eggs\n- bread')).toBe(true);
     await settle();
     expect(a.content(id)).toBe('# Shopping\n- milk\n- eggs\n- bread');
     expect(env.repo.read(id)).toBe('# Shopping\n- milk\n- eggs\n- bread');
@@ -109,7 +114,7 @@ describe('locks', () => {
     env.service.tick(false);
     await settle();
     expect(a.engine.canEdit(id)).toBe(false); // A's lease ran out as well
-    expect(b.engine.state(id)).toBe('readonly');
+    expect(b.engine.state(id)).toBe('synced');
     expect(await b.engine.startEditing(id)).toBe('ok');
   });
 
@@ -138,14 +143,43 @@ describe('locks', () => {
     expect(a.notices.filter((n) => n.kind === 'warn' && n.noteId)).toHaveLength(0);
   });
 
-  it('stops editing after inactivity', async () => {
+  it('hands the lock back after a minute without input, and takes it again with the next change', async () => {
     const id = await sharedNote();
-    await a.engine.startEditing(id);
-    env.clock.advance(5 * 60_000 + 1);
-    (a.engine as unknown as { beat(): void }).beat();
+    a.engine.edit(id, '# Shopping\n- milk\n- eggs');
     await settle();
-    expect(a.engine.state(id)).toBe('readonly');
+    const beat = () => (a.engine as unknown as { beat(): void }).beat();
+    env.clock.advance(30_000);
+    beat(); // renews the lock
+    await settle();
+    expect(a.engine.state(id)).toBe('editing');
+    env.clock.advance(30_001);
+    beat();
+    await settle();
+    expect(a.engine.state(id)).toBe('synced');
     expect(env.locks.get(id)).toBeNull();
+    expect(b.engine.canEdit(id)).toBe(true);
+    expect(env.repo.read(id)).toBe('# Shopping\n- milk\n- eggs');
+
+    a.engine.edit(id, '# Shopping\n- milk\n- eggs\n- tea');
+    await settle();
+    expect(env.locks.get(id)?.device).toBe('PC');
+    expect(env.repo.read(id)).toBe('# Shopping\n- milk\n- eggs\n- tea');
+  });
+
+  it('two devices starting to type at the same moment: one gets the lock, the other keeps its text', async () => {
+    const id = await sharedNote();
+    // both still think nobody is editing
+    a.engine.edit(id, '# Shopping\n- milk\n- from PC');
+    b.engine.edit(id, '# Shopping\n- milk\n- from phone');
+    await settle();
+    expect(env.locks.get(id)?.device).toBe('PC');
+    expect(env.repo.read(id)).toBe('# Shopping\n- milk\n- from PC');
+    expect(b.engine.canEdit(id)).toBe(false);
+    expect(b.content(id)).toBe('# Shopping\n- milk\n- from PC');
+    const copy = b.engine.list().find((n) => n.id !== id)!;
+    expect(copy.content).toBe('# Shopping\n- milk\n- from phone');
+    expect(copy.title).toMatch(/^Shopping \(conflicted copy, Phone, /);
+    expect(b.notices.some((n) => n.noteId === copy.id)).toBe(true);
   });
 
   it('a taken-over lock makes the editor read-only', async () => {
@@ -216,7 +250,8 @@ describe('changes that could not be uploaded in time', () => {
     await settle();
     expect(a.content(id)).toBe('# Shopping\n- milk\n- from phone');
     const copy = a.engine.list().find((n) => n.id !== id)!;
-    expect(copy.content).toMatch(/^# Shopping \(conflicted copy, PC, .*\)\n- milk\n- from PC$/);
+    expect(copy.content).toBe('# Shopping\n- milk\n- from PC');
+    expect(copy.title).toMatch(/^Shopping \(conflicted copy, PC, .*\)$/);
     expect(a.notices.some((n) => n.noteId === copy.id)).toBe(true);
     // the copy is a normal note, uploaded like any other
     expect(env.repo.read(copy.id)).toBe(copy.content);

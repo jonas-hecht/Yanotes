@@ -10,6 +10,7 @@ import type {
 import type { LockManager } from './locks.ts';
 import type { Logger } from './log.ts';
 import type { NoteRepo, RepoNote } from './repo.ts';
+import { titleOf } from '../shared/notes.ts';
 
 export class HttpError extends Error {
   readonly statusCode: number;
@@ -84,15 +85,16 @@ export class NotesService {
     const existing = this.repo.get(id);
     if (!existing) {
       if (req.baseRev > 0) throw new HttpError(410, 'The note was deleted on the server', 'deleted');
-      const n = this.repo.create(id, req.content, req.clientId);
+      const n = this.repo.create(id, req.title ?? titleOf(req.content), req.content, req.clientId);
       if (req.keepLock) this.locks.acquire(id, req.clientId, req.device);
-      this.log.info(`Created "${n.title}" (${n.file}) from ${req.device}`);
+      this.log.info(`Created ${n.file} from ${req.device}`);
       this.emitNote(n, req.content);
       return { note: this.meta(n), lockTtlMs: this.locks.ttlMs };
     }
 
+    const title = req.title ?? existing.title;
     // A retried request whose response got lost, or two tabs uploading the same text: nothing to do.
-    if (this.repo.read(id) === req.content) {
+    if (existing.title === title && this.repo.read(id) === req.content) {
       if (req.keepLock) this.acquire(id, req.clientId, req.device, false);
       return { note: this.meta(existing), lockTtlMs: this.locks.ttlMs };
     }
@@ -104,7 +106,7 @@ export class NotesService {
     if (req.baseRev !== existing.rev) {
       throw new HttpError(409, 'The note was changed in the meantime', 'stale', this.meta(existing));
     }
-    const n = this.repo.update(id, req.content, req.clientId);
+    const n = this.repo.update(id, title, req.content, req.clientId);
     if (lock || req.keepLock) {
       this.acquire(id, req.clientId, req.device, false);
     } else {
@@ -123,7 +125,7 @@ export class NotesService {
     if (baseRev !== n.rev) throw new HttpError(409, 'The note was changed in the meantime', 'stale', this.meta(n));
     this.repo.trash(id);
     this.locks.release(id);
-    this.log.info(`Deleted "${n.title}" (moved to trash)`);
+    this.log.info(`Deleted ${n.file} (moved to trash)`);
     this.emit({ type: 'deleted', id });
   }
 
@@ -132,7 +134,7 @@ export class NotesService {
     const prev = this.locks.get(id);
     const acquired = this.acquire(id, clientId, device, force);
     if (!acquired.ok) throw new HttpError(409, `The note is being edited on ${acquired.lock.device}`, 'locked', this.meta(n));
-    if (force && prev && prev.clientId !== clientId) this.log.info(`${device} took over editing "${n.title}" from ${prev.device}`);
+    if (force && prev && prev.clientId !== clientId) this.log.info(`${device} took over editing ${n.file} from ${prev.device}`);
     const res: LockResponse = { note: this.meta(n), lockTtlMs: this.locks.ttlMs };
     if (knownRev !== n.rev) res.content = this.repo.read(id);
     return res;
@@ -150,7 +152,7 @@ export class NotesService {
   tick(scanFiles: boolean): void {
     for (const id of this.locks.expire()) {
       if (!this.repo.get(id)) continue;
-      this.log.info(`Lock of "${this.repo.get(id)!.title}" expired`);
+      this.log.info(`Lock of ${this.repo.get(id)!.file} expired`);
       this.emit({ type: 'lock', id, lock: null });
       this.syncFileName(id);
     }

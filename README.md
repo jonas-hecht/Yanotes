@@ -8,7 +8,7 @@ offline, and built so that sync conflicts do not happen.
 - **Markdown, formatted where you write it**: no separate preview. Headings are big, **bold** is bold, task lists
   have real checkboxes, links are clickable. The syntax characters (`#`, `**`, link URLs, …) are only shown on the
   line you are editing.
-- **Plain files**: every note is a `.md` file named after its first line, in `data/notes`. Files you add, change,
+- **Plain files**: every note is a `.md` file named after its title, in `data/notes`. Files you add, change,
   rename or delete there directly are picked up within a few seconds.
 - **Offline first**: all notes are stored on each device. New notes can be written without a connection and are
   uploaded later.
@@ -50,12 +50,15 @@ from the next start on.
 
 ## Using it
 
-- **+ / New** creates a note. The first line is its title (and file name).
-- Notes that are on the server open **read-only**. **Edit** (or double-click, or `Ctrl+E`) takes the note's lock,
-  and **Done** gives it back. Ticking a checkbox in a read-only note starts editing automatically.
+- **+ / New** creates a note. Without a title it is listed, and its file named, after its first line.
+  **Rename** (the **T** button in the toolbar) gives it a title of its own, which is also the file name; the text stays as it is.
+- Just start typing: the first change to a synced note takes its lock. The lock is handed back when you leave the
+  note, close the page, or after a minute without input.
 - While you edit, other devices show *Editing on <device>* and stay read-only, but they see your changes live.
+  **Take over** there takes the lock away from you, for example when the other device was left somewhere.
 - Changes are saved automatically. Undo/redo are in the toolbar (`Ctrl+Z` / `Ctrl+Shift+Z`).
-- `Ctrl`/`Cmd` + click opens a link while editing; in read-only notes a click is enough.
+- A click (tap) opens a link. On the line with the cursor, where the markdown is shown for editing, `Ctrl`/`Cmd`
+  + click does.
 - Settings (gear icon): theme, the device name others see, log out.
 
 ## How sync avoids conflicts
@@ -63,11 +66,12 @@ from the next start on.
 Conflicts are prevented rather than resolved:
 
 1. **Notes that were never uploaded** exist on one device only, so they can always be edited, also offline.
-2. **Notes on the server can only be edited while holding their lock.** Taking the lock needs the server, so
-   synced notes are read-only offline.
+2. **Notes on the server can only be edited while holding their lock.** The first change takes it, which needs
+   the server, so synced notes are read-only offline. If two devices start typing at the very same moment, one
+   gets the lock and the other keeps what it typed as a conflicted copy (see below).
 3. **Locks are leases.** The editing device renews its lock every 15 s. If it disappears (tab closed, phone
    asleep, network gone, browser crashed), the server releases the lock after **60 s** without renewal. A device
-   also stops editing after **5 minutes without input**, so a forgotten tab does not block your phone.
+   also hands its lock back after **1 minute without input**, so a forgotten tab does not block your phone.
 4. **The editing device stops a few seconds before the server would release the lock.** If the connection drops
    while you type, you can keep typing for up to ~55 s (the toolbar counts down). Once the connection is back,
    the lock is renewed and the text is uploaded. If the lease runs out, the note becomes read-only and the typed

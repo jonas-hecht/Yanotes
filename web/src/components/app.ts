@@ -15,7 +15,7 @@ function routeNoteId(): string | null {
 }
 
 function matches(v: NoteView, words: string[]): boolean {
-  const hay = v.content.toLowerCase();
+  const hay = `${v.title}\n${v.content}`.toLowerCase();
   return words.every((w) => hay.includes(w));
 }
 
@@ -265,26 +265,7 @@ export class YnApp extends LitElement {
         height: 34px;
       }
 
-      /* ---- dialog, toasts */
-      dialog {
-        border: 1px solid var(--border);
-        border-radius: 16px;
-        background: var(--surface);
-        color: var(--text);
-        padding: 20px;
-        width: min(400px, calc(100vw - 32px));
-      }
-      dialog::backdrop {
-        background: rgb(0 0 0 / 0.4);
-      }
-      dialog h3 {
-        margin: 0 0 16px;
-      }
-      dialog .fields {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-      }
+      /* ---- toasts */
       .seg {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
@@ -542,7 +523,7 @@ export class YnApp extends LitElement {
     else if (v.dirty) badge = html`<span class="warn" title="Changes not uploaded yet">${icon('upload')}</span>`;
     return html`<a class="item" href="#/n/${v.id}" aria-current=${v.id === this.noteId ? 'true' : 'false'}>
       <div class="top">
-        <span class="title ${v.title ? '' : 'untitled'}">${v.title || 'Untitled'}</span>
+        <span class="title ${v.label ? '' : 'untitled'}">${v.label || 'Untitled'}</span>
         <span class="when">${badge}${fmtAgo(v.updatedAt)}</span>
       </div>
       ${v.excerpt ? html`<div class="excerpt">${v.excerpt}</div>` : nothing}
@@ -551,7 +532,7 @@ export class YnApp extends LitElement {
 
   private renderList() {
     const words = this.query.toLowerCase().split(/\s+/).filter(Boolean);
-    const all = engine.list().filter((v) => v.content.trim() || v.id === this.noteId);
+    const all = engine.list().filter((v) => v.label || v.content.trim() || v.id === this.noteId);
     const notes = words.length ? all.filter((v) => matches(v, words)) : all;
     return html`<aside class="sidebar card">
       <div class="listhead">

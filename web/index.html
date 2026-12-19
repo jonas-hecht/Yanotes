@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#f5f5f2" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <title>Yanotes</title>
+    <script>
+      // apply the chosen theme before the first paint
+      (function () {
+        try {
+          var t = localStorage.getItem('yanotes.theme');
+          if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
+        } catch (e) {}
+        var dark = document.documentElement.dataset.theme === 'dark' ||
+          (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+        document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#0f1012' : '#f5f5f2');
+      })();
+    </script>
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f5f5f2;
+        --surface: #ffffff;
+        --surface-2: #fafaf9;
+        --text: #191919;
+        --text-2: #666666;
+        --text-3: #a3a3a3;
+        --border: rgba(11, 11, 11, 0.08);
+        --border-strong: rgba(11, 11, 11, 0.16);
+        --hover: rgba(11, 11, 11, 0.04);
+        --chip-bg: rgba(11, 11, 11, 0.06);
+        --accent: #257de0;
+        --accent-bg: rgba(37, 125, 224, 0.1);
+        --selection: rgba(37, 125, 224, 0.2);
+        --code-bg: rgba(11, 11, 11, 0.045);
+        --good-text: #006c10;
+        --good-bg: rgba(10, 172, 35, 0.12);
+        --warn-text: #8a5a00;
+        --warn-bg: rgba(251, 179, 21, 0.2);
+        --bad-text: #b3261e;
+        --bad-bg: rgba(220, 60, 61, 0.12);
+        --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        --font-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+        --bg: #0f1012;
+        --surface: #191919;
+        --surface-2: #202020;
+        --text: #efefef;
+        --text-2: #9c9c9c;
+        --text-3: #626262;
+        --border: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --hover: rgba(255, 255, 255, 0.05);
+        --chip-bg: rgba(255, 255, 255, 0.08);
+        --accent: #338ced;
+        --accent-bg: rgba(51, 140, 237, 0.16);
+        --selection: rgba(51, 140, 237, 0.32);
+        --code-bg: rgba(255, 255, 255, 0.06);
+        --good-text: #53c556;
+        --good-bg: rgba(83, 197, 86, 0.14);
+        --warn-text: #fbb315;
+        --warn-bg: rgba(251, 179, 21, 0.14);
+        --bad-text: #f08080;
+        --bad-bg: rgba(220, 60, 61, 0.18);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme='light']) {
+          color-scheme: dark;
+          --bg: #0f1012;
+          --surface: #191919;
+          --surface-2: #202020;
+          --text: #efefef;
+          --text-2: #9c9c9c;
+          --text-3: #626262;
+          --border: rgba(255, 255, 255, 0.08);
+          --border-strong: rgba(255, 255, 255, 0.16);
+          --hover: rgba(255, 255, 255, 0.05);
+          --chip-bg: rgba(255, 255, 255, 0.08);
+          --accent: #338ced;
+          --accent-bg: rgba(51, 140, 237, 0.16);
+          --selection: rgba(51, 140, 237, 0.32);
+          --code-bg: rgba(255, 255, 255, 0.06);
+          --good-text: #53c556;
+          --good-bg: rgba(83, 197, 86, 0.14);
+          --warn-text: #fbb315;
+          --warn-bg: rgba(251, 179, 21, 0.14);
+          --bad-text: #f08080;
+          --bad-bg: rgba(220, 60, 61, 0.18);
+        }
+      }
+      html,
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font);
+        font-size: 15px;
+        line-height: 1.4;
+        -webkit-text-size-adjust: 100%;
+        -webkit-tap-highlight-color: transparent;
+      }
+    </style>
+    <script type="module" src="./src/main.ts"></script>
+  </head>
+  <body>
+    <yn-app></yn-app>
+  </body>
+</html>

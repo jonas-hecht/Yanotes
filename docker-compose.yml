@@ -1,0 +1,18 @@
+services:
+  yanotes:
+    build: .
+    image: yanotes:latest
+    container_name: yanotes
+    restart: unless-stopped
+    # YANOTES_PASSWORD (required) comes from this file – copy .env.example to .env
+    env_file: .env
+    environment:
+      TZ: Europe/Berlin
+      LOG_LEVEL: info
+    volumes:
+      # notes as plain markdown files in ./data/notes (deleted ones in ./data/trash)
+      - ./data:/data
+    # Offline use on the phone needs HTTPS (service worker): put a reverse proxy such as Caddy in front.
+    # If it runs in the same compose project / docker network, use `reverse_proxy yanotes:8080` and drop this:
+    ports:
+      - "8080:8080"

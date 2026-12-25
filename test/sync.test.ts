@@ -252,11 +252,15 @@ describe('changes that could not be uploaded in time', () => {
     const copy = a.engine.list().find((n) => n.id !== id)!;
     expect(copy.content).toBe('# Shopping\n- milk\n- from PC');
     expect(copy.title).toMatch(/^Shopping \(conflicted copy, PC, .*\)$/);
-    expect(a.notices.some((n) => n.noteId === copy.id)).toBe(true);
+    expect(a.notices.some((n) => n.noteId === copy.id && n.comparable)).toBe(true);
+    expect(copy.conflictOf).toBe(id);
     // the copy is a normal note, uploaded like any other
     expect(env.repo.read(copy.id)).toBe(copy.content);
     await settle();
     expect(b.content(copy.id)).toBe(copy.content);
+    expect(a.storage.data.get(copy.id)?.conflictOf).toBe(id); // still comparable after a reload
+    expect(await a.engine.remove(id)).toBe('ok');
+    expect(a.engine.view(copy.id)?.conflictOf).toBeNull();
   });
 
   it('are kept as a separate note when the note was deleted elsewhere', async () => {
@@ -272,6 +276,8 @@ describe('changes that could not be uploaded in time', () => {
     const [copy] = a.engine.list();
     expect(copy.content).toContain('- unsaved');
     expect(copy.title).toContain('conflicted copy');
+    expect(copy.conflictOf).toBeNull();
+    expect(a.notices.find((n) => n.noteId === copy.id)?.comparable).toBe(false);
   });
 });
 

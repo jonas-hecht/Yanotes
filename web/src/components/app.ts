@@ -382,7 +382,11 @@ export class YnApp extends LitElement {
         toast({
           message: n.message,
           kind: n.kind,
-          action: n.noteId ? { label: 'Open', run: () => this.go(n.noteId!) } : undefined,
+          action: n.noteId
+            ? n.comparable
+              ? { label: 'Show diff', run: () => this.showNote(n.noteId!, (e) => e.openDiff()) }
+              : { label: 'Open', run: () => this.go(n.noteId!) }
+            : undefined,
         }),
       ),
     );
@@ -436,12 +440,19 @@ export class YnApp extends LitElement {
   };
 
   private newNote(): void {
-    const id = engine.create();
+    this.showNote(engine.create(), (e) => e.focusEditor());
+  }
+
+  private showNote(id: string, then: (editor: YnNoteEditor) => void): void {
+    if (!engine.has(id)) return;
     // switch right away instead of waiting for the (asynchronous) hashchange
     this.noteId = id;
     engine.open(id);
     this.go(id);
-    this.updateComplete.then(() => (this.renderRoot.querySelector('yn-note-editor') as YnNoteEditor | null)?.focusEditor());
+    void this.updateComplete.then(() => {
+      const editor = this.renderRoot.querySelector('yn-note-editor') as YnNoteEditor | null;
+      if (editor) then(editor);
+    });
   }
 
   private onToast = (e: CustomEvent<ToastDetail>) => {

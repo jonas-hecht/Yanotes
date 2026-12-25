@@ -60,6 +60,8 @@ export interface LocalNote {
   dirty: boolean;
   createdAt: number;
   updatedAt: number;
+  /** For a conflicted copy: the note it was split off from. Only known on the device that made the copy. */
+  conflictOf?: string;
 }
 
 export interface NoteStorage {
@@ -95,6 +97,8 @@ export interface NoteView {
   editable: boolean;
   /** Lock on the server (may be this tab's own). */
   lock: LockInfo | null;
+  /** The note this one is a conflicted copy of, while that still exists. */
+  conflictOf: string | null;
 }
 
 export interface Notice {
@@ -102,6 +106,8 @@ export interface Notice {
   message: string;
   /** A note the message refers to (e.g. a conflicted copy), to offer opening it. */
   noteId?: string;
+  /** `noteId` is a conflicted copy that can be compared with the note it was split off from. */
+  comparable?: boolean;
 }
 
 export type EditResult = 'ok' | 'locked' | 'offline' | 'missing';
@@ -268,6 +274,7 @@ export class SyncEngine {
       state: this.state(id),
       editable: this.canEdit(id),
       lock: this.meta.get(id)?.lock ?? null,
+      conflictOf: n.conflictOf && this.notes.has(n.conflictOf) ? n.conflictOf : null,
     };
   }
 
@@ -356,9 +363,9 @@ export class SyncEngine {
 
   // ---------------------------------------------------------------- user actions
 
-  create(content = '', title = ''): string {
+  create(content = '', title = '', conflictOf?: string): string {
     const now = Date.now();
-    const n: LocalNote = { id: newId(), title, content, rev: 0, dirty: true, createdAt: now, updatedAt: now };
+    const n: LocalNote = { id: newId(), title, content, rev: 0, dirty: true, createdAt: now, updatedAt: now, ...(conflictOf ? { conflictOf } : {}) };
     this.notes.set(n.id, n);
     this.persistNow(n);
     if (hasText(n)) this.schedulePush(n.id);
@@ -771,7 +778,7 @@ export class SyncEngine {
       this.persistNow(n);
       return;
     }
-    if (n.dirty && (n.content !== content || n.title !== m.title) && (n.rev > 0 || hasText(n))) this.keepConflictedCopy(n);
+    if (n.dirty && (n.content !== content || n.title !== m.title) && (n.rev > 0 || hasText(n))) this.keepConflictedCopy(n, false);
     n.title = m.title;
     n.content = content;
     n.rev = m.rev;
@@ -791,18 +798,19 @@ export class SyncEngine {
   private remoteDeleted(id: string): void {
     const n = this.notes.get(id);
     if (!n) return;
-    if (n.dirty && hasText(n)) this.keepConflictedCopy(n);
+    if (n.dirty && hasText(n)) this.keepConflictedCopy(n, true);
     else if (this.openId === id) this.notice({ kind: 'info', message: `“${this.titleOf(id)}” was deleted on another device.` });
     this.forget(id);
   }
 
-  private keepConflictedCopy(n: LocalNote): void {
+  private keepConflictedCopy(n: LocalNote, deleted: boolean): void {
     const title = this.titleOf(n.id);
-    const id = this.create(n.content, conflictCopyTitle(this.view(n.id)?.label ?? n.title, this.device(), new Date()));
+    const id = this.create(n.content, conflictCopyTitle(this.view(n.id)?.label ?? n.title, this.device(), new Date()), deleted ? undefined : n.id);
     this.notice({
       kind: 'warn',
-      message: `“${title}” was changed or deleted on another device before your changes reached the server. Your version was kept as a separate note.`,
+      message: `“${title}” was ${deleted ? 'deleted' : 'changed'} on another device before your changes reached the server. Your version was kept as a separate note.`,
       noteId: id,
+      comparable: !deleted,
     });
   }
 

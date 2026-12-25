@@ -2,6 +2,7 @@ import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { Annotation, Compartment, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, type ViewUpdate } from '@codemirror/view';
 import { css, html, LitElement, nothing } from 'lit';
+import { lineDiff, type DiffLine } from '../line-diff.ts';
 import { engine } from '../state.ts';
 import { fmtAgo, icon, shared, toast } from '../styles.ts';
 import type { NoteView } from '../sync.ts';
@@ -78,6 +79,79 @@ export class YnNoteEditor extends LitElement {
       dialog input {
         width: 100%;
       }
+      .conflict {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 8px 8px 8px 16px;
+        font-size: 13px;
+        color: var(--warn-text);
+        background: var(--warn-bg);
+      }
+      #diff {
+        width: min(860px, calc(100vw - 32px));
+        max-height: calc(100dvh - 32px);
+      }
+      #diff[open] {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      :host([narrow]) #diff {
+        padding: 14px;
+      }
+      #diff h3 {
+        margin: 0;
+      }
+      .diff {
+        overflow: auto;
+        min-height: 0;
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        font: 13px/1.5 ui-monospace, monospace;
+      }
+      .diff .line {
+        display: flex;
+        min-height: 1.5em;
+        padding: 0 10px 0 0;
+      }
+      .diff .sign {
+        flex: none;
+        width: 24px;
+        text-align: center;
+        user-select: none;
+      }
+      .diff .text {
+        min-width: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .diff .del {
+        color: var(--bad-text);
+        background: var(--bad-bg);
+      }
+      .diff .add {
+        color: var(--good-text);
+        background: var(--good-bg);
+      }
+      .diff mark {
+        color: inherit;
+        border-radius: 3px;
+        background: color-mix(in srgb, currentColor 24%, transparent);
+      }
+      .diff .files {
+        font-weight: 600;
+        border-bottom: 1px solid var(--border);
+      }
+      .diff .hunk {
+        padding: 2px 10px;
+        color: var(--text-2);
+        background: var(--surface-2);
+      }
+      .diff .same {
+        padding: 10px;
+        color: var(--text-2);
+      }
       @media (max-width: 420px) {
         .label {
           display: none;
@@ -94,10 +168,12 @@ export class YnNoteEditor extends LitElement {
     noteId: { attribute: false },
     narrow: { type: Boolean, reflect: true },
     busy: { state: true },
+    diffOpen: { state: true },
   };
   declare noteId: string | null;
   declare narrow: boolean;
   declare busy: boolean;
+  declare diffOpen: boolean;
 
   private view: EditorView | null = null;
   private readonly editableConf = new Compartment();
@@ -112,6 +188,7 @@ export class YnNoteEditor extends LitElement {
     this.noteId = null;
     this.narrow = false;
     this.busy = false;
+    this.diffOpen = false;
   }
 
   connectedCallback(): void {
@@ -289,6 +366,17 @@ export class YnNoteEditor extends LitElement {
     });
   }
 
+  private diffDialog(): HTMLDialogElement {
+    return this.renderRoot.querySelector('#diff') as HTMLDialogElement;
+  }
+
+  /** Compares a conflicted copy with the note it was split off from. */
+  async openDiff(): Promise<void> {
+    this.diffOpen = true;
+    await this.updateComplete;
+    if (!this.diffDialog().open) this.diffDialog().showModal();
+  }
+
   private async deleteNote(): Promise<void> {
     const id = this.noteId;
     const v = id ? engine.view(id) : undefined;
@@ -345,6 +433,38 @@ export class YnNoteEditor extends LitElement {
     </button>`;
   }
 
+  private conflictBar(v: NoteView) {
+    const other = v.conflictOf ? engine.view(v.conflictOf) : undefined;
+    if (!other) return nothing;
+    return html`<div class="conflict">
+      <span class="grow">Conflicted copy of <b>${other.label || 'Untitled'}</b></span>
+      <button @click=${this.openDiff}>${icon('diff')}Show diff</button>
+    </div>`;
+  }
+
+  private diffLine(l: DiffLine) {
+    const [from, to] = l.mark ?? [0, 0];
+    // prettier-ignore
+    const text = l.mark ? html`${l.text.slice(0, from)}<mark>${l.text.slice(from, to)}</mark>${l.text.slice(to)}` : l.text;
+    return html`<div class="line ${l.type === '-' ? 'del' : l.type === '+' ? 'add' : ''}">
+      <span class="sign">${l.type === '-' ? '−' : l.type}</span><span class="text">${text}</span>
+    </div>`;
+  }
+
+  private renderDiff(v: NoteView | undefined) {
+    if (!this.diffOpen || !v) return nothing;
+    const other = v.conflictOf ? engine.view(v.conflictOf) : undefined;
+    if (!other) return html`<div class="muted">The other version was deleted in the meantime.</div>`;
+    const hunks = lineDiff(other.content, v.content);
+    return html`<div class="diff" tabindex="0">
+      <div class="files">
+        ${this.diffLine({ type: '-', text: other.label || 'Untitled' })} ${this.diffLine({ type: '+', text: v.label || 'Untitled' })}
+      </div>
+      ${hunks.length ? nothing : html`<div class="same">The text is the same in both notes.</div>`}
+      ${hunks.map((h) => html`<div class="hunk">${h.header}</div>${h.lines.map((l) => this.diffLine(l))}`)}
+    </div>`;
+  }
+
   render() {
     const v = this.noteId ? engine.view(this.noteId) : undefined;
     const state = this.view?.state;
@@ -378,7 +498,8 @@ export class YnNoteEditor extends LitElement {
             >
               ${icon('trash')}
             </button>
-          </div>`
+          </div>
+          ${this.conflictBar(v)}`
         : nothing}
       <div class="sheet ${editable ? '' : 'readonly'}"><div class="cm-host"></div></div>
       <dialog id="rename">
@@ -394,6 +515,14 @@ export class YnNoteEditor extends LitElement {
             <button type="submit" class="primary">Save</button>
           </div>
         </form>
+      </dialog>
+      <dialog id="diff" @close=${() => (this.diffOpen = false)}>
+        <h3>Conflict</h3>
+        ${this.renderDiff(v)}
+        <div class="row">
+          <span class="grow"></span>
+          <button @click=${() => this.diffDialog().close()}>Close</button>
+        </div>
       </dialog>
     `;
   }

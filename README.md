@@ -83,7 +83,9 @@ That leaves two rare cases in which changes cannot be applied: a device lost its
 had not been uploaded yet *and* another device then edited the note (after the 60 s), or someone used **Take
 over** on a note another device was editing. Yanotes never merges and never drops text. The changes that could not
 be uploaded are kept as a separate note titled *"… (conflicted copy, device, time)"*, and you get a message with a
-link to it. If the other device only took the lock and changed nothing, the waiting changes are simply uploaded
+**Show diff** button. It compares the two versions like `git diff` (`−` the note as it is now, `+` your version).
+The copy keeps that button for later, on the device where the conflict happened, as long as the original note
+exists. If the other device only took the lock and changed nothing, the waiting changes are simply uploaded
 when the lock is free.
 
 Other details:
